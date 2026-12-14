@@ -973,6 +973,9 @@ export function AdminPayments() {
 
             {/* Actions for Period */}
             <div className="grid grid-cols-1 xs:grid-cols-2 sm:flex items-center gap-2 flex-wrap w-full lg:w-auto">
+              {/* Bonus/allowance additions, DTR finalize reminders and payroll recalculation only apply while the period is still open */}
+              {selectedPeriod.status !== 'closed' && selectedPeriod.status !== 'locked' && (
+              <>
               <button
                 id="btn-add-additional-payment-period"
                 onClick={() => handleOpenAddPaymentModal()}
@@ -1008,6 +1011,8 @@ export function AdminPayments() {
                 <RefreshCw className={`w-3.5 h-3.5 text-slate-600 shrink-0 ${isCalculatingPayroll ? 'animate-spin' : ''}`} />
                 <span>{isCalculatingPayroll ? 'Fetching DTR logs…' : 'Calculate Payroll'}</span>
               </button>
+              </>
+              )}
 
               {selectedPeriod.status === 'open' && (
                 <button
