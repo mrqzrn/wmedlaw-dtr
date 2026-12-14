@@ -31,7 +31,7 @@ export function TimekeepingApp() {
   const [activeTab, setActiveTab] = useState<string>(() => {
     if (typeof window !== 'undefined') {
       const paramTab = new URLSearchParams(window.location.search).get('tab');
-      if (paramTab) return paramTab;
+      if (paramTab) return paramTab === 'payments' ? 'payment_status' : paramTab;
     }
     return 'dashboard';
   });
@@ -82,7 +82,10 @@ export function TimekeepingApp() {
 
   // Compute effective tab for current user role
   const effectiveTab = (() => {
-    const normalizedTab = activeTab === 'admin_periods' ? 'admin_payments' : activeTab;
+    // Legacy aliases: 'admin_periods' was merged into 'admin_payments'; 'payments' is used by
+    // receipt emails and paid notifications to deep-link the employee Payment & Earnings tab.
+    const normalizedTab =
+      activeTab === 'admin_periods' ? 'admin_payments' : activeTab === 'payments' ? 'payment_status' : activeTab;
 
     if (currentUser.role === 'employee') {
       if (!['dashboard', 'my_dtr', 'corrections', 'reimbursements', 'payment_status', 'profile'].includes(normalizedTab)) {

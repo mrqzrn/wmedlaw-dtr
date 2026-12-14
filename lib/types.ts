@@ -254,6 +254,7 @@ export interface PaymentRecord {
   method?: string;
   reference_no?: string;
   paid_at?: string;
+  deposit_received_at?: string; // Employee-confirmed "Bank Deposit Received" timestamp (server-set)
   status_reason?: string; // Visible to employee if on_hold
   generated_at: string;
   updated_by_name?: string;

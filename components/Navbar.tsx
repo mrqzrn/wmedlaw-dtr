@@ -365,7 +365,8 @@ export function Navbar({
                                   markNotificationAsRead(n.id);
                                   setShowNotifications(false);
                                   if (n.link_tab) {
-                                    setActiveTab(n.link_tab);
+                                    // 'payments' is a legacy alias stored on older paid notifications
+                                    setActiveTab(n.link_tab === 'payments' ? 'payment_status' : n.link_tab);
                                   }
                                 }}
                                 className={`p-2.5 rounded-lg transition-colors cursor-pointer flex gap-3 ${
@@ -403,7 +404,7 @@ export function Navbar({
                                   <p className="text-[11px] text-slate-600 line-clamp-2 mt-0.5 leading-snug">
                                     {n.message}
                                   </p>
-                                  {n.link_tab === 'payments' ? (
+                                  {n.link_tab === 'payments' || n.link_tab === 'payment_status' ? (
                                     <div className="mt-1 flex items-center gap-1.5 text-[10px] text-emerald-700 font-semibold">
                                       <span>View Payslip &amp; Disbursements →</span>
                                     </div>

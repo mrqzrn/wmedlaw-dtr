@@ -443,17 +443,23 @@ export function buildDisbursementEmailHtml(params: DisbursementEmailParams): str
                 <strong>💡 Processing Window Notice:</strong> Depending on your banking institution or eWallet provider (GCash, Maya, etc.), funds typically reflect immediately or within standard clearing hours (1 business day). If funds do not appear in your account after this timeframe, please contact your payroll department with reference <strong>${refNo}</strong>.
               </div>
 
+              <!-- Deposit Confirmation Reminder -->
+              <div class="deposit-reminder" style="background-color: #fffbeb; border: 1px solid #fde68a; border-left: 4px solid #f59e0b; border-radius: 10px; padding: 14px 16px; font-size: 13px; color: #78350f; line-height: 20px; margin-top: 16px;">
+                <strong style="color: #92400e;">&#128276; Action Required &mdash; Confirm Your Deposit:</strong>
+                Once you have verified that the funds have been credited to your bank / eWallet account, please log in to the portal, go to <strong>Payment &amp; Earnings</strong>, and press the <strong>&ldquo;Bank Deposit Received&rdquo;</strong> button for this pay period. This records a timestamped confirmation of receipt for payroll.
+              </div>
+
               <!-- CTA Button -->
               <div class="cta-container" style="text-align: center; margin: 28px 0 12px;">
                 <!--[if mso]>
-                <v:roundrect xmlns:v="urn:schemas-microsoft-com:vml" xmlns:w="urn:schemas-microsoft-com:office:word" href="${origin}/?tab=payments" style="height:44px;v-text-anchor:middle;width:240px;" arcsize="20%" stroke="f" fillcolor="#059669">
+                <v:roundrect xmlns:v="urn:schemas-microsoft-com:vml" xmlns:w="urn:schemas-microsoft-com:office:word" href="${origin}/?tab=payment_status" style="height:44px;v-text-anchor:middle;width:300px;" arcsize="20%" stroke="f" fillcolor="#059669">
                 <w:anchorlock/>
-                <center style="color:#ffffff;font-family:sans-serif;font-size:14px;font-weight:bold;">View Payment Record in Portal</center>
+                <center style="color:#ffffff;font-family:sans-serif;font-size:14px;font-weight:bold;">Open Portal to Confirm Deposit</center>
                 </v:roundrect>
                 <![endif]-->
                 <!--[if !mso]><!-->
-                <a href="${origin}/?tab=payments" class="btn" target="_blank" style="display: inline-block; background-color: #059669; color: #ffffff !important; padding: 12px 28px; border-radius: 10px; font-size: 14px; font-weight: 600; text-decoration: none; box-shadow: 0 2px 4px rgba(5, 150, 105, 0.25);">
-                  View Payment Record in Portal
+                <a href="${origin}/?tab=payment_status" class="btn" target="_blank" style="display: inline-block; background-color: #059669; color: #ffffff !important; padding: 12px 28px; border-radius: 10px; font-size: 14px; font-weight: 600; text-decoration: none; box-shadow: 0 2px 4px rgba(5, 150, 105, 0.25);">
+                  Open Portal to Confirm Deposit
                 </a>
                 <!--<![endif]-->
               </div>
@@ -519,8 +525,16 @@ Bank / eWallet: ${params.bank_name || 'Bank Transfer'}
 Account / Mobile No: ${params.account_no || 'On File'}
 Department: ${params.department || 'IT'}
 
-View your complete payment history and breakdown online:
-${origin}/?tab=payments
+ACTION REQUIRED - CONFIRM YOUR DEPOSIT:
+------------------------------------------------------
+Once you have verified that the funds have been credited to your
+bank / eWallet account, please log in to the portal, go to
+Payment & Earnings, and press the "Bank Deposit Received" button
+for this pay period. This records a timestamped confirmation of
+receipt for payroll.
+
+Confirm your deposit and view your payment history online:
+${origin}/?tab=payment_status
 
 If you have any questions regarding your disbursement, please contact your payroll administrator with reference ${refNo}.
 

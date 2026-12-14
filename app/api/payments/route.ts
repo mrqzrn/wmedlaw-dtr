@@ -53,6 +53,7 @@ export async function GET(request: Request) {
       reference_no: p.reference_no,
       status_reason: p.status_reason,
       paid_at: p.paid_at,
+      deposit_received_at: p.deposit_received_at || undefined,
       generated_at: p.generated_at,
       updated_by_name: p.updated_by_name,
       lines: Array.isArray(p.lines) ? p.lines : [],
@@ -106,6 +107,9 @@ export async function POST(request: Request) {
 
     const isUuid = (val: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val);
 
+    // NOTE: deposit_received_at is intentionally NOT part of this upsert. It is employee-owned and
+    // set only via /api/payments/confirm-deposit. Admin flows (generate/regenerate/mark paid) re-upsert
+    // whole records, so including it here would wipe confirmations whenever client state is stale.
     const cleaned = paymentsToUpsert.map((p: any) => {
       const rawUserId = String(p.user_id || '').trim();
       const resolvedUserId = profileIdMap.get(rawUserId.toLowerCase()) || (isUuid(rawUserId) ? rawUserId : auth.user.id);
@@ -137,6 +141,21 @@ export async function POST(request: Request) {
 
     if (error) {
       return createEncryptedResponse({ error: error.message }, 400);
+    }
+
+    // A deposit confirmation only applies while the record is paid. If a record was moved out of
+    // 'paid' (reversal, hold, cancel), clear any stale confirmation so a later re-payment must be
+    // confirmed again by the employee.
+    const nonPaidIds = cleaned.filter((p: any) => p.status !== 'paid').map((p: any) => p.id).filter(Boolean);
+    if (nonPaidIds.length > 0) {
+      const { error: clearErr } = await supabaseServer
+        .from('payments')
+        .update({ deposit_received_at: null })
+        .in('id', nonPaidIds)
+        .not('deposit_received_at', 'is', null);
+      if (clearErr) {
+        console.warn('Could not clear deposit_received_at on non-paid payments:', clearErr.message);
+      }
     }
 
     return createEncryptedResponse({

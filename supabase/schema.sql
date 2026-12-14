@@ -478,6 +478,9 @@ create table if not exists public.payments (
   updated_at timestamptz default now()
 );
 
+-- Employee-confirmed timestamp for "Bank Deposit Received" (set server-side via /api/payments/confirm-deposit)
+alter table public.payments add column if not exists deposit_received_at timestamptz;
+
 alter table public.payments enable row level security;
 drop policy if exists "Payments viewable by owner or admin" on public.payments;
 create policy "Payments viewable by owner or admin"

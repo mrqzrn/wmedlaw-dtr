@@ -15,6 +15,8 @@ import {
   Building2,
   FileCheck2,
   FileText,
+  Landmark,
+  BellRing,
 } from 'lucide-react';
 import {
   formatDecimalHours,
@@ -22,6 +24,7 @@ import {
   formatDate,
   formatTime,
   formatCurrency,
+  formatDateTime,
 } from '@/lib/utils-dtr';
 import { PayPeriod, PaymentRecord } from '@/lib/types';
 import { EmployeePayslipModal } from './EmployeePayslipModal';
@@ -37,10 +40,125 @@ export function EmployeePayments() {
     refreshRemotePayments,
     refreshRemotePayPeriods,
     refreshRemoteDtrEntries,
+    confirmDepositReceived,
   } = useApp();
 
   const [selectedPayslipPeriod, setSelectedPayslipPeriod] = useState<PayPeriod | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
+
+  // "Bank Deposit Received" confirmation state (two-step inline confirm per payment record)
+  const [depositConfirmPromptId, setDepositConfirmPromptId] = useState<string | null>(null);
+  const [depositSubmittingId, setDepositSubmittingId] = useState<string | null>(null);
+  const [depositError, setDepositError] = useState<{ id: string; message: string } | null>(null);
+
+  const handleConfirmDeposit = async (paymentId: string) => {
+    setDepositSubmittingId(paymentId);
+    setDepositError(null);
+    try {
+      const res = await confirmDepositReceived(paymentId);
+      if (res.success) {
+        setDepositConfirmPromptId(null);
+      } else {
+        setDepositError({ id: paymentId, message: res.error || 'Failed to confirm bank deposit.' });
+      }
+    } finally {
+      setDepositSubmittingId(null);
+    }
+  };
+
+  // Renders the "Bank Deposit Received" button, its inline confirmation, or the confirmed timestamp.
+  const renderDepositControl = (record: PaymentRecord | undefined, fullWidth = false) => {
+    if (record?.status === 'cancelled') return null;
+
+    // Not yet paid: show the button disabled so employees know where to confirm once funds are released
+    if (!record || record.status !== 'paid' || !record.paid_at) {
+      return (
+        <div className={`space-y-0.5 ${fullWidth ? 'w-full' : ''}`}>
+          <button
+            type="button"
+            disabled
+            aria-disabled="true"
+            className={`min-h-8 inline-flex items-center justify-center gap-1.5 text-[11px] font-semibold text-slate-400 px-2.5 py-1 rounded-md bg-slate-50 border border-slate-200 cursor-not-allowed ${fullWidth ? 'w-full' : ''}`}
+            title="Available once administration marks this payment as Paid"
+          >
+            <Landmark className="w-3.5 h-3.5 text-slate-400" />
+            <span>Bank Deposit Received</span>
+          </button>
+          <div className="text-[10px] text-slate-400">Available once payment is marked Paid</div>
+        </div>
+      );
+    }
+
+    if (record.deposit_received_at) {
+      return (
+        <div
+          className={`inline-flex items-center gap-1.5 text-[11px] font-semibold text-blue-800 bg-blue-50 border border-blue-200 rounded-md px-2 py-1 ${fullWidth ? 'w-full justify-center' : ''}`}
+          title="You confirmed that this bank deposit was received"
+        >
+          <Landmark className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+          <span>Deposit received · {formatDateTime(record.deposit_received_at)}</span>
+        </div>
+      );
+    }
+
+    const isSubmitting = depositSubmittingId === record.id;
+    const error = depositError?.id === record.id ? depositError.message : null;
+
+    if (depositConfirmPromptId === record.id) {
+      return (
+        <div className={`space-y-1.5 ${fullWidth ? 'w-full' : ''}`}>
+          <div className="text-[11px] text-slate-700 font-medium whitespace-normal">
+            Confirm the funds have been credited to your account?
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              id={`${fullWidth ? 'mobile-' : ''}btn-confirm-deposit-yes-${record.id}`}
+              onClick={() => handleConfirmDeposit(record.id)}
+              disabled={isSubmitting}
+              className={`min-h-8 inline-flex items-center justify-center gap-1 text-[11px] font-semibold text-white bg-blue-600 hover:bg-blue-700 px-2.5 py-1 rounded-md transition-all cursor-pointer disabled:opacity-60 ${fullWidth ? 'flex-1' : ''}`}
+            >
+              {isSubmitting ? (
+                <RefreshCw className="w-3 h-3 animate-spin" />
+              ) : (
+                <CheckCircle2 className="w-3 h-3" />
+              )}
+              <span>{isSubmitting ? 'Saving...' : 'Yes, Received'}</span>
+            </button>
+            <button
+              id={`${fullWidth ? 'mobile-' : ''}btn-confirm-deposit-cancel-${record.id}`}
+              onClick={() => {
+                setDepositConfirmPromptId(null);
+                setDepositError(null);
+              }}
+              disabled={isSubmitting}
+              className={`min-h-8 inline-flex items-center justify-center text-[11px] font-semibold text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 px-2.5 py-1 rounded-md transition-all cursor-pointer disabled:opacity-60 ${fullWidth ? 'flex-1' : ''}`}
+            >
+              Cancel
+            </button>
+          </div>
+          {error && <div className="text-[11px] text-rose-700 font-medium whitespace-normal">{error}</div>}
+        </div>
+      );
+    }
+
+    return (
+      <div className={`space-y-1 ${fullWidth ? 'w-full' : ''}`}>
+        <button
+          id={`${fullWidth ? 'mobile-' : ''}btn-deposit-received-${record.id}`}
+          onClick={() => {
+            setDepositError(null);
+            setDepositConfirmPromptId(record.id);
+          }}
+          className={`min-h-8 inline-flex items-center justify-center gap-1.5 text-[11px] font-semibold text-blue-800 hover:text-blue-950 px-2.5 py-1 rounded-md bg-blue-50 hover:bg-blue-100 border border-blue-200 transition-all cursor-pointer shadow-2xs ${fullWidth ? 'w-full' : ''}`}
+          title="Press once the deposit has reflected in your bank / eWallet account"
+        >
+          <Landmark className="w-3.5 h-3.5 text-blue-600" />
+          <span>Bank Deposit Received</span>
+        </button>
+        {error && <div className="text-[11px] text-rose-700 font-medium whitespace-normal">{error}</div>}
+      </div>
+    );
+  };
 
   const currencySymbol = settings.currency_symbol || '₱';
 
@@ -228,6 +346,30 @@ export function EmployeePayments() {
           </div>
         </div>
       </div>
+
+      {/* Deposit confirmation reminder */}
+      {(() => {
+        const awaiting = userPeriods.filter((period) => {
+          const record = userPayments.find(
+            (p) => p.pay_period_id === period.id || (p.month && period.start_date.startsWith(p.month))
+          );
+          return record?.status === 'paid' && !record.deposit_received_at;
+        }).length;
+        if (awaiting === 0) return null;
+        return (
+          <div
+            id="deposit-confirmation-reminder"
+            className="bg-amber-50 border border-amber-200 border-l-4 border-l-amber-500 rounded-xl px-4 py-3 text-xs text-amber-900 flex items-start gap-2.5"
+          >
+            <BellRing className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <span>
+              You have <strong>{awaiting}</strong> paid disbursement{awaiting === 1 ? '' : 's'} awaiting your
+              confirmation. Once the funds reflect in your bank / eWallet account, press{' '}
+              <strong>&ldquo;Bank Deposit Received&rdquo;</strong> on the pay period below.
+            </span>
+          </div>
+        );
+      })()}
 
       {/* Summary KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 sm:gap-4">
@@ -463,10 +605,14 @@ export function EmployeePayments() {
                               Ref: {record.reference_no}
                             </div>
                           )}
+                          <div className="pt-1">{renderDepositControl(record)}</div>
                         </div>
                       ) : (
-                        <div className="text-slate-600 text-[11px]">
-                          Scheduled: <strong className="font-mono text-slate-800">{formatDate(period.pay_date)}</strong>
+                        <div className="space-y-1">
+                          <div className="text-slate-600 text-[11px]">
+                            Scheduled: <strong className="font-mono text-slate-800">{formatDate(period.pay_date)}</strong>
+                          </div>
+                          {renderDepositControl(record)}
                         </div>
                       )}
                     </td>
@@ -626,6 +772,8 @@ export function EmployeePayments() {
                         </span>
                       )}
                     </div>
+
+                    <div className="pt-1">{renderDepositControl(record, true)}</div>
                   </div>
 
                   <button

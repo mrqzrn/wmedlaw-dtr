@@ -39,7 +39,7 @@ import {
   HandCoinsIcon,
   BanknoteIcon,
 } from 'lucide-react';
-import { formatCurrency, formatDecimalHours, formatDate, formatMonthYear } from '@/lib/utils-dtr';
+import { formatCurrency, formatDecimalHours, formatDate, formatDateTime, formatMonthYear } from '@/lib/utils-dtr';
 import { PayPeriod, PaymentRecord, PaymentLine, PaymentMethod, PaymentStatus, User, DtrFinalizeReminderResult } from '@/lib/types';
 
 const CATEGORY_PRESETS = [
@@ -421,6 +421,7 @@ export function AdminPayments() {
           method: winner.method || loser.method,
           reference_no: winner.reference_no || loser.reference_no,
           paid_at: winner.paid_at || loser.paid_at,
+          deposit_received_at: winner.deposit_received_at || loser.deposit_received_at,
           lines: mergedLines,
           gross_amount: recalculatedGross,
         });
@@ -1313,6 +1314,13 @@ export function AdminPayments() {
                                   </div>
                                   <div>Method: {record.method?.replace('_', ' ')}</div>
                                   <div>Ref: {record.reference_no}</div>
+                                  {record.deposit_received_at ? (
+                                    <div className="text-blue-700 font-semibold" title="Employee confirmed the bank deposit was received">
+                                      Deposit received: {formatDateTime(record.deposit_received_at)}
+                                    </div>
+                                  ) : (
+                                    <div className="text-amber-700 font-medium">Awaiting employee deposit confirmation</div>
+                                  )}
                                 </div>
                               ) : (
                                 <span className="text-slate-400 text-[11px]">—</span>
@@ -1582,6 +1590,13 @@ export function AdminPayments() {
                             </div>
                             <div className="capitalize">Method: {record.method?.replace('_', ' ')}</div>
                             <div className="break-all">Ref: {record.reference_no}</div>
+                            {record.deposit_received_at ? (
+                              <div className="text-blue-700 font-semibold" title="Employee confirmed the bank deposit was received">
+                                Deposit received: {formatDateTime(record.deposit_received_at)}
+                              </div>
+                            ) : (
+                              <div className="text-amber-700 font-medium">Awaiting employee deposit confirmation</div>
+                            )}
                           </div>
                         )}
 

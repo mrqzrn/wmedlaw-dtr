@@ -353,6 +353,9 @@ interface AppContextType {
     pay_period_label?: string;
     lines?: any[];
   }) => Promise<{ success: boolean; sent?: boolean; simulated?: boolean; message?: string; error?: string }>;
+  confirmDepositReceived: (
+    paymentId: string
+  ) => Promise<{ success: boolean; deposit_received_at?: string; message?: string; error?: string }>;
   reversePayment: (paymentId: string, reason: string) => { success: boolean; message: string };
   purgePeriodRetention: (periodId: string) => { success: boolean; message: string };
   generateMonthlyPayments: (month: string) => { count: number; totalGross: number };
@@ -1441,6 +1444,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
               method: winner.method || loser.method,
               reference_no: winner.reference_no || loser.reference_no,
               paid_at: winner.paid_at || loser.paid_at,
+              deposit_received_at: winner.deposit_received_at || loser.deposit_received_at,
               lines: mergedLines,
               gross_amount: recalculatedGross,
             });
@@ -3941,6 +3945,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           method: existing?.method,
           reference_no: existing?.reference_no,
           paid_at: existing?.paid_at,
+          deposit_received_at: isPaid ? existing?.deposit_received_at : undefined,
           status_reason: existing?.status_reason,
           generated_at: existing?.generated_at || new Date().toISOString(),
           updated_by_name: `${currentUser.first_name} ${currentUser.last_name}`,
@@ -4883,6 +4888,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
             : status === 'pending' || status === 'cancelled'
             ? undefined
             : targetPayment.paid_at,
+        deposit_received_at: status === 'paid' ? targetPayment.deposit_received_at : undefined,
         status_reason: data?.reason,
         updated_by_name: `${currentUser.first_name} ${currentUser.last_name}`,
       };
@@ -4933,10 +4939,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
           recipient_id: recipientId,
           type: 'payment_disbursed',
           title: 'Payment Disbursed & Tagged as Paid',
-          message: `Your disbursement of ₱${formattedGross} has been processed and tagged as PAID via ${data?.method?.replace(/_/g, ' ') || 'disbursement'}.${data?.reference_no ? ` Ref: ${data.reference_no}.` : ''}`,
+          message: `Your disbursement of ₱${formattedGross} has been processed and tagged as PAID via ${data?.method?.replace(/_/g, ' ') || 'disbursement'}.${data?.reference_no ? ` Ref: ${data.reference_no}.` : ''} Once the funds reflect in your account, press "Bank Deposit Received" under Payment & Earnings.`,
           user_id: recipientId,
           month: computedMonth || targetPayment.month || undefined,
-          link_tab: 'payments',
+          link_tab: 'payment_status',
           is_read: false,
           created_at: new Date().toISOString(),
         };
@@ -5056,6 +5062,52 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, [serverCurrentDate]);
 
+  // Employee confirms the bank deposit for one of their paid payment records (timestamp set server-side)
+  const confirmDepositReceived = useCallback(async (paymentId: string) => {
+    let activeToken = sessionRef.current?.access_token;
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      if (sessionData?.session?.access_token) {
+        activeToken = sessionData.session.access_token;
+        sessionRef.current = sessionData.session;
+        setSession(sessionData.session);
+      }
+    } catch (sessionErr) {
+      console.warn('Could not refresh session token for deposit confirmation:', sessionErr);
+    }
+    if (!activeToken) {
+      return { success: false, error: 'Your session has expired. Please sign in again.' };
+    }
+
+    try {
+      const res = await secureFetch('/api/payments/confirm-deposit', {
+        method: 'POST',
+        accessToken: activeToken,
+        body: { payment_id: paymentId },
+      });
+      if (res.ok && res.data?.success && res.data.deposit_received_at) {
+        const confirmedAt: string = res.data.deposit_received_at;
+        setPayments((prev) =>
+          prev.map((p) => (p.id === paymentId ? { ...p, deposit_received_at: confirmedAt } : p))
+        );
+        return {
+          success: true,
+          deposit_received_at: confirmedAt,
+          message: res.data.already_confirmed
+            ? 'This deposit was already confirmed.'
+            : 'Bank deposit receipt confirmed. Thank you!',
+        };
+      }
+      return {
+        success: false,
+        error: res.data?.error || 'Failed to confirm bank deposit.',
+      };
+    } catch (err: any) {
+      console.warn('confirmDepositReceived failed:', err);
+      return { success: false, error: err?.message || 'Error connecting to the server.' };
+    }
+  }, []);
+
   const reversePayment = (paymentId: string, reason: string) => {
     if (currentUser.role !== 'system_admin') {
       return { success: false, message: 'Only System Administrators can reverse paid payment records.' };
@@ -5070,6 +5122,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         ...targetPayment,
         status: 'pending',
         paid_at: undefined,
+        deposit_received_at: undefined,
         status_reason: `Reversed by System Admin: ${reason}`,
       };
       setPayments((prev) =>
@@ -5477,6 +5530,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         method: existing?.method,
         reference_no: existing?.reference_no,
         paid_at: existing?.paid_at,
+        deposit_received_at: isPaid ? existing?.deposit_received_at : undefined,
         status_reason: existing?.status_reason,
         generated_at: existing?.generated_at || new Date().toISOString(),
         updated_by_name: `${currentUser.first_name} ${currentUser.last_name}`,
@@ -5590,6 +5644,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           method: data?.method !== undefined ? data.method : existing.method,
           reference_no: data?.reference_no !== undefined ? data.reference_no : existing.reference_no,
           paid_at: status === 'paid' ? (data?.paid_at || existing.paid_at || serverCurrentDate) : (data?.paid_at ?? existing.paid_at),
+          deposit_received_at: status === 'paid' ? existing.deposit_received_at : undefined,
           status_reason: data?.reason !== undefined ? data.reason : existing.status_reason,
           updated_by_name: `${currentUser.first_name} ${currentUser.last_name}`,
         };
@@ -5650,10 +5705,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
         recipient_id: targetUser.id,
         type: 'payment_disbursed',
         title: 'Payment Disbursed & Tagged as Paid',
-        message: `Your disbursement of ₱${formattedGross} for ${month} has been marked as PAID via ${data?.method?.replace(/_/g, ' ') || 'disbursement'}.${data?.reference_no ? ` Ref: ${data.reference_no}.` : ''}`,
+        message: `Your disbursement of ₱${formattedGross} for ${month} has been marked as PAID via ${data?.method?.replace(/_/g, ' ') || 'disbursement'}.${data?.reference_no ? ` Ref: ${data.reference_no}.` : ''} Once the funds reflect in your account, press "Bank Deposit Received" under Payment & Earnings.`,
         user_id: targetUser.id,
         month,
-        link_tab: 'payments',
+        link_tab: 'payment_status',
         is_read: false,
         created_at: new Date().toISOString(),
       };
@@ -5744,6 +5799,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         generatePaymentsForPeriod,
         updatePaymentStatus,
         sendPaymentReceiptEmail,
+        confirmDepositReceived,
         reversePayment,
         purgePeriodRetention,
         generateMonthlyPayments,
