@@ -329,7 +329,11 @@ interface AppContextType {
   lockPayPeriod: (periodId: string) => { success: boolean; message: string };
   reopenPayPeriod: (periodId: string, reason: string) => { success: boolean; message: string };
   updatePayPeriodPayDate: (periodId: string, newPayDate: string) => { success: boolean; message: string };
-  generatePaymentsForPeriod: (periodId: string) => { count: number; totalGross: number };
+  generatePaymentsForPeriod: (
+    periodId: string,
+    sources?: PayrollComputationSources
+  ) => { count: number; totalGross: number };
+  calculatePayrollForPeriod: (periodId: string) => Promise<PayrollCalculationResult>;
   updatePaymentStatus: (
     paymentId: string,
     status: PaymentStatus,
@@ -434,7 +438,7 @@ interface AppContextType {
   resetAllDataToDefaults: () => void;
   isSimulated: boolean;
   refreshRemoteDtrEntries: (token?: string) => Promise<void>;
-  refreshRemotePayments: (token?: string) => Promise<void>;
+  refreshRemotePayments: (token?: string) => Promise<PaymentRecord[] | undefined>;
   refreshRemotePayPeriods: (token?: string) => Promise<void>;
   refreshRemoteReimbursements: (token?: string) => Promise<void>;
   refreshAllRemoteData: (token?: string) => Promise<void>;
@@ -475,6 +479,57 @@ const RESUME_MIN_GAP_MS = 60_000;
 const PROFILES_REUSE_MS = 15_000;
 
 const isAdminRole = (role: UserRole | null) => role === 'admin' || role === 'system_admin';
+
+// Fresh data snapshot used to compute payroll without relying on (possibly stale) render state
+export interface PayrollComputationSources {
+  users: User[];
+  dtrEntries: DtrEntry[];
+  payments: PaymentRecord[];
+}
+
+export interface PayrollCalculationResult {
+  success: boolean;
+  error?: string;
+  count: number; // employees with a computed payment record
+  totalGross: number;
+  logsFetched: number; // all DTR logs in the period (any status)
+  logsCounted: number; // approved/locked logs included in payroll
+  pendingLogs: number; // logs not yet approved (excluded from payroll)
+}
+
+// Maps a raw /api/dtr row into a DtrEntry (shared by full refresh and period-scoped payroll fetch)
+const mapRemoteDtrEntry = (p: any): DtrEntry => ({
+  id: p.id,
+  user_id: p.user_id,
+  work_date: p.work_date,
+  time_in: p.time_in,
+  time_out: p.time_out || null,
+  remarks: p.remarks || '',
+  minutes_worked: Number(p.minutes_worked) || 0,
+  hours: Number(p.hours) || 0,
+  regular_hours: Number(p.regular_hours) || 0,
+  extra_hours: Number(p.extra_hours) || 0,
+  extra_hours_status: p.extra_hours_status || 'none',
+  extra_hours_limit: p.extra_hours_limit || null,
+  extra_hours_note: p.extra_hours_note || null,
+  payable_hours: Number(p.payable_hours) || 0,
+  hourly_rate_snapshot: Number(p.hourly_rate_snapshot) || 0,
+  status: p.status || 'open',
+  source: p.source || 'self',
+  ip_in: p.ip_in,
+  ip_out: p.ip_out,
+  device_info: p.device_info,
+  pay_period_id: p.pay_period_id,
+  reviewed_by_name: p.reviewed_by_name,
+  reviewed_at: p.reviewed_at,
+  revisions: Array.isArray(p.revisions) ? p.revisions : [],
+  self_approved: Boolean(p.self_approved),
+  self_approved_at: p.self_approved_at || null,
+  self_approved_ref: p.self_approved_ref || p.reference_no || null,
+  reference_no: p.reference_no || p.self_approved_ref || null,
+  created_at: p.created_at,
+  updated_at: p.updated_at,
+});
 
 const mapProfileToUser = (p: any): User => {
   const isDefaultSysAdmin = (p.email || '').toLowerCase().trim() === 'marquez.ronrons@gmail.com';
@@ -547,6 +602,22 @@ const mapProfileToUser = (p: any): User => {
     auth_provider: p.auth_provider || 'email',
     created_at: p.created_at,
   };
+};
+
+// Merges /api/users profiles into an existing user list (keeps an active user active if the
+// server row has no explicit status yet)
+const mergeRemoteProfiles = (prev: User[], profiles: any[]): User[] => {
+  const map = new Map<string, User>();
+  prev.forEach((u) => map.set(u.id, u));
+  profiles.forEach((p: any) => {
+    const mapped = mapProfileToUser(p);
+    const prevUser = map.get(mapped.id);
+    if (prevUser && prevUser.status === 'active' && mapped.status === 'pending_approval' && !p.status) {
+      mapped.status = 'active';
+    }
+    map.set(p.id, mapped);
+  });
+  return Array.from(map.values());
 };
 
 export function AppProvider({ children }: { children: ReactNode }) {
@@ -653,19 +724,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   // Merge a /api/users result into state (shared by the sign-in sync and refreshRemoteProfiles)
   const applyRemoteProfiles = useCallback((profiles: any[]) => {
     lastProfilesFetchAtRef.current = Date.now();
-    setUsers((prev) => {
-      const map = new Map<string, User>();
-      prev.forEach((u) => map.set(u.id, u));
-      profiles.forEach((p: any) => {
-        const mapped = mapProfileToUser(p);
-        const prevUser = map.get(mapped.id);
-        if (prevUser && prevUser.status === 'active' && mapped.status === 'pending_approval' && !p.status) {
-          mapped.status = 'active';
-        }
-        map.set(p.id, mapped);
-      });
-      return Array.from(map.values());
-    });
+    setUsers((prev) => mergeRemoteProfiles(prev, profiles));
   }, []);
 
   // Sync Supabase Auth User with profile (guarded against concurrent loops)
@@ -1049,38 +1108,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         setDtrEntries((prev) => {
           const map = new Map<string, DtrEntry>();
           res.data.entries.forEach((p: any) => {
-            map.set(p.id, {
-              id: p.id,
-              user_id: p.user_id,
-              work_date: p.work_date,
-              time_in: p.time_in,
-              time_out: p.time_out || null,
-              remarks: p.remarks || '',
-              minutes_worked: Number(p.minutes_worked) || 0,
-              hours: Number(p.hours) || 0,
-              regular_hours: Number(p.regular_hours) || 0,
-              extra_hours: Number(p.extra_hours) || 0,
-              extra_hours_status: p.extra_hours_status || 'none',
-              extra_hours_limit: p.extra_hours_limit || null,
-              extra_hours_note: p.extra_hours_note || null,
-              payable_hours: Number(p.payable_hours) || 0,
-              hourly_rate_snapshot: Number(p.hourly_rate_snapshot) || 0,
-              status: p.status || 'open',
-              source: p.source || 'self',
-              ip_in: p.ip_in,
-              ip_out: p.ip_out,
-              device_info: p.device_info,
-              pay_period_id: p.pay_period_id,
-              reviewed_by_name: p.reviewed_by_name,
-              reviewed_at: p.reviewed_at,
-              revisions: Array.isArray(p.revisions) ? p.revisions : [],
-              self_approved: Boolean(p.self_approved),
-              self_approved_at: p.self_approved_at || null,
-              self_approved_ref: p.self_approved_ref || p.reference_no || null,
-              reference_no: p.reference_no || p.self_approved_ref || null,
-              created_at: p.created_at,
-              updated_at: p.updated_at,
-            });
+            map.set(p.id, mapRemoteDtrEntry(p));
           });
           // Retain any local entries that might not be on remote yet
           prev.forEach((local) => {
@@ -1464,10 +1492,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
             deletePaymentByIdFromSupabase(dupId);
           });
         }
+        return cleanedPayments;
       }
     } catch (err) {
       console.warn('Encrypted /api/payments fetch failed:', err);
     }
+    return undefined;
   }, [deletePaymentByIdFromSupabase]);
 
   // Fetch remote Corrections via encrypted API route
@@ -3835,22 +3865,26 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   // Payment Operations
-  const generatePaymentsForPeriod = (periodId: string) => {
+  const generatePaymentsForPeriod = (periodId: string, sources?: PayrollComputationSources) => {
+    // When fresh server data is supplied (Calculate Payroll), compute from it instead of render state
+    const srcUsers = sources?.users ?? users;
+    const srcEntries = sources?.dtrEntries ?? dtrEntries;
+    const srcPayments = sources?.payments ?? payments;
     const period = payPeriods.find((p) => p.id === periodId);
     if (!period) return { count: 0, totalGross: 0 };
     const periodMonth = period.start_date.slice(0, 7);
 
     // People on this frequency or with approved logs in this window or with existing payment records
-    const eligibleUsers = users.filter(
+    const eligibleUsers = srcUsers.filter(
       (u) =>
         (u.pay_frequency === period.frequency && u.clocks_in) ||
-        dtrEntries.some(
+        srcEntries.some(
           (e) =>
             (e.user_id === u.id || (u.email && e.user_id?.toLowerCase() === u.email.toLowerCase())) &&
             (e.pay_period_id === period.id || (e.work_date >= period.start_date && e.work_date <= period.end_date)) &&
             (e.status === 'approved' || e.status === 'locked')
         ) ||
-        payments.some(
+        srcPayments.some(
           (p) =>
             (p.user_id === u.id || (u.email && p.user_id?.toLowerCase() === u.email.toLowerCase())) &&
             (p.pay_period_id === period.id || (p.month && p.month === periodMonth))
@@ -3865,7 +3899,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
     eligibleUsers.forEach((u) => {
       // Find all approved entries for this user in this period
-      const userApprovedEntries = dtrEntries.filter(
+      const userApprovedEntries = srcEntries.filter(
         (e) =>
           (e.user_id === u.id || (u.email && e.user_id?.toLowerCase() === u.email.toLowerCase())) &&
           (e.pay_period_id === period.id || (e.work_date >= period.start_date && e.work_date <= period.end_date)) &&
@@ -3878,7 +3912,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       );
 
       // Existing record or new? Look for exact period match, month match, or legacy month-YYYY-MM
-      const existing = payments.find(
+      const existing = srcPayments.find(
         (p) =>
           (p.user_id === u.id ||
             (u.email && p.user_id?.toLowerCase() === u.email.toLowerCase()) ||
@@ -3905,7 +3939,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         createdCount++;
 
         // Find any duplicate records that should be purged
-        const duplicates = payments.filter(
+        const duplicates = srcPayments.filter(
           (p) =>
             (p.user_id === u.id ||
               (u.email && p.user_id?.toLowerCase() === u.email.toLowerCase()) ||
@@ -3956,7 +3990,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     });
 
     // Retain any existing paid payments for this period that might not have new logs in memory
-    const existingPaidToKeep = payments.filter(
+    const existingPaidToKeep = srcPayments.filter(
       (p) =>
         (p.pay_period_id === period.id || (p.month && p.month === periodMonth)) &&
         p.status === 'paid' &&
@@ -3992,6 +4026,108 @@ export function AppProvider({ children }: { children: ReactNode }) {
     });
 
     return { count: createdCount, totalGross };
+  };
+
+  // Calculate Payroll: pull ALL DTR logs for the pay period (plus fresh employee profiles and payment
+  // records) from the server, then compute payroll for every eligible employee from that fresh snapshot.
+  const calculatePayrollForPeriod = async (periodId: string): Promise<PayrollCalculationResult> => {
+    const empty = { count: 0, totalGross: 0, logsFetched: 0, logsCounted: 0, pendingLogs: 0 };
+    if (currentUser.role === 'employee') {
+      return { ...empty, success: false, error: 'Unauthorized: Only administrators can calculate payroll.' };
+    }
+    const period = payPeriods.find((p) => p.id === periodId);
+    if (!period) {
+      return { ...empty, success: false, error: 'Pay period not found.' };
+    }
+
+    let activeToken = sessionRef.current?.access_token;
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      if (sessionData?.session?.access_token) {
+        activeToken = sessionData.session.access_token;
+        sessionRef.current = sessionData.session;
+        setSession(sessionData.session);
+      }
+    } catch (sessionErr) {
+      console.warn('Could not refresh session token for payroll calculation:', sessionErr);
+    }
+    if (!activeToken) {
+      return { ...empty, success: false, error: 'Your session has expired. Please sign in again.' };
+    }
+
+    const dtrQuery = new URLSearchParams({
+      pay_period_id: period.id,
+      start: period.start_date,
+      end: period.end_date,
+    }).toString();
+
+    try {
+      const [usersRes, dtrRes, freshPayments] = await Promise.all([
+        secureFetch('/api/users', { accessToken: activeToken }),
+        secureFetch(`/api/dtr?${dtrQuery}`, { accessToken: activeToken }),
+        refreshRemotePayments(activeToken),
+      ]);
+
+      if (!dtrRes.ok || !dtrRes.data?.success || !Array.isArray(dtrRes.data.entries)) {
+        return {
+          ...empty,
+          success: false,
+          error: dtrRes.data?.error || 'Could not fetch DTR logs for this pay period. Payroll was not recalculated.',
+        };
+      }
+      if (!usersRes.ok || !usersRes.data?.success || !Array.isArray(usersRes.data.users)) {
+        return {
+          ...empty,
+          success: false,
+          error: usersRes.data?.error || 'Could not fetch employee profiles. Payroll was not recalculated.',
+        };
+      }
+      if (!freshPayments) {
+        return {
+          ...empty,
+          success: false,
+          error: 'Could not fetch existing payment records. Payroll was not recalculated.',
+        };
+      }
+
+      const periodEntries: DtrEntry[] = dtrRes.data.entries.map(mapRemoteDtrEntry);
+      const freshUsers = mergeRemoteProfiles(usersRef.current || [], usersRes.data.users);
+
+      // Keep app state in sync with what was just fetched
+      applyRemoteProfiles(usersRes.data.users);
+      setDtrEntries((prev) => {
+        const map = new Map<string, DtrEntry>();
+        prev.forEach((e) => map.set(e.id, e));
+        periodEntries.forEach((e) => map.set(e.id, e));
+        return Array.from(map.values());
+      });
+
+      const nonRejected = periodEntries.filter((e) => e.status !== 'rejected');
+      const logsCounted = nonRejected.filter((e) => e.status === 'approved' || e.status === 'locked').length;
+      const pendingLogs = nonRejected.length - logsCounted;
+
+      const genRes = generatePaymentsForPeriod(periodId, {
+        users: freshUsers,
+        dtrEntries: periodEntries,
+        payments: freshPayments,
+      });
+
+      return {
+        success: true,
+        count: genRes.count,
+        totalGross: genRes.totalGross,
+        logsFetched: periodEntries.length,
+        logsCounted,
+        pendingLogs,
+      };
+    } catch (err: any) {
+      console.warn('calculatePayrollForPeriod failed:', err);
+      return {
+        ...empty,
+        success: false,
+        error: err?.message || 'Error connecting to the server. Payroll was not recalculated.',
+      };
+    }
   };
 
   const closePayPeriod = (periodId: string) => {
@@ -5797,6 +5933,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         reopenPayPeriod,
         updatePayPeriodPayDate,
         generatePaymentsForPeriod,
+        calculatePayrollForPeriod,
         updatePaymentStatus,
         sendPaymentReceiptEmail,
         confirmDepositReceived,

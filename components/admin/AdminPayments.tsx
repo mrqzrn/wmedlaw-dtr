@@ -64,7 +64,7 @@ export function AdminPayments() {
     closePayPeriod,
     lockPayPeriod,
     updatePayPeriodPayDate,
-    generatePaymentsForPeriod,
+    calculatePayrollForPeriod,
     updatePaymentStatus,
     sendPaymentReceiptEmail,
     addAdditionalPayment,
@@ -110,6 +110,7 @@ export function AdminPayments() {
 
   // Computation alert banner
   const [computeAlert, setComputeAlert] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [isCalculatingPayroll, setIsCalculatingPayroll] = useState(false);
 
   // Close period validation state
   const [preCloseCheck, setPreCloseCheck] = useState<{
@@ -457,14 +458,42 @@ export function AdminPayments() {
     return true;
   });
 
-  const handleComputeTotalPayroll = () => {
-    if (!selectedPeriod) return;
-    const genRes = generatePaymentsForPeriod(selectedPeriod.id);
+  // Fetches every DTR log for the selected pay period from the server, then computes payroll for all
+  // employees from that fresh data. Returns the result so callers (e.g. period close) can build messages.
+  const runPayrollCalculation = async (periodId: string) => {
+    setIsCalculatingPayroll(true);
+    setComputeAlert(null);
+    try {
+      return await calculatePayrollForPeriod(periodId);
+    } finally {
+      setIsCalculatingPayroll(false);
+    }
+  };
+
+  const describePayrollResult = (res: Awaited<ReturnType<typeof calculatePayrollForPeriod>>) => {
+    const parts = [
+      `Fetched ${res.logsFetched} DTR log(s) for ${selectedPeriod ? `${formatDate(selectedPeriod.start_date)} – ${formatDate(selectedPeriod.end_date)}` : 'this period'}`,
+      `${res.logsCounted} approved log(s) counted`,
+      `${res.count} employee(s) · ${formatCurrency(res.totalGross)} total`,
+    ];
+    if (res.pendingLogs > 0) {
+      parts.push(`${res.pendingLogs} log(s) awaiting approval were not included`);
+    }
+    return parts.join(' · ') + '.';
+  };
+
+  const handleComputeTotalPayroll = async () => {
+    if (!selectedPeriod || isCalculatingPayroll) return;
+    const res = await runPayrollCalculation(selectedPeriod.id);
+    if (!res.success) {
+      setComputeAlert({ type: 'error', message: res.error || 'Payroll calculation failed.' });
+      return;
+    }
     setComputeAlert({
       type: 'success',
-      message: `Total payroll computed successfully: ${formatCurrency(genRes.totalGross)} for ${genRes.count} eligible employee(s).`,
+      message: `Payroll calculated: ${describePayrollResult(res)}`,
     });
-    setTimeout(() => setComputeAlert(null), 6000);
+    setTimeout(() => setComputeAlert(null), 10000);
   };
 
   const handleRunPreCloseCheck = () => {
@@ -487,21 +516,28 @@ export function AdminPayments() {
     });
   };
 
-  const handleExecuteClose = () => {
-    if (!selectedPeriod) return;
+  const handleExecuteClose = async () => {
+    if (!selectedPeriod || isCalculatingPayroll) return;
     const closeRes = closePayPeriod(selectedPeriod.id);
     if (!closeRes.success) {
       alert(closeRes.message);
       return;
     }
-    const genRes = generatePaymentsForPeriod(selectedPeriod.id);
     setSelectedPeriod({ ...selectedPeriod, status: 'closed' });
     setPreCloseCheck(null);
+    const res = await runPayrollCalculation(selectedPeriod.id);
+    if (!res.success) {
+      setComputeAlert({
+        type: 'error',
+        message: `Pay period closed, but payroll could not be calculated: ${res.error || 'unknown error'}. Click "Calculate Payroll" to retry.`,
+      });
+      return;
+    }
     setComputeAlert({
       type: 'success',
-      message: `Pay period closed & payroll generated: ${genRes.count} payment records totaling ${formatCurrency(genRes.totalGross)}.`,
+      message: `Pay period closed & payroll generated: ${describePayrollResult(res)}`,
     });
-    setTimeout(() => setComputeAlert(null), 6000);
+    setTimeout(() => setComputeAlert(null), 10000);
   };
 
   const handleOpenMarkPaid = (record: PaymentRecord) => {
@@ -790,7 +826,11 @@ export function AdminPayments() {
           }`}
         >
           <div className="flex items-start sm:items-center gap-2 min-w-0">
-            <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5 sm:mt-0" />
+            {computeAlert.type === 'success' ? (
+              <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5 sm:mt-0" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5 sm:mt-0" />
+            )}
             <span className="break-words">{computeAlert.message}</span>
           </div>
           <button
@@ -961,11 +1001,12 @@ export function AdminPayments() {
               <button
                 id="btn-recompute-period-payroll"
                 onClick={handleComputeTotalPayroll}
-                className="justify-center px-3.5 py-2 min-h-[40px] bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 rounded-lg text-xs font-semibold shadow-2xs flex items-center gap-1.5 transition-colors cursor-pointer"
-                title="Recalculate total payroll using approved DTR hours and wages"
+                disabled={isCalculatingPayroll}
+                className="justify-center px-3.5 py-2 min-h-[40px] bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 rounded-lg text-xs font-semibold shadow-2xs flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-wait"
+                title="Fetch all DTR logs for this pay period and compute payroll for all employees"
               >
-                <RefreshCw className="w-3.5 h-3.5 text-slate-600 shrink-0" />
-                <span>Calculate Payroll</span>
+                <RefreshCw className={`w-3.5 h-3.5 text-slate-600 shrink-0 ${isCalculatingPayroll ? 'animate-spin' : ''}`} />
+                <span>{isCalculatingPayroll ? 'Fetching DTR logs…' : 'Calculate Payroll'}</span>
               </button>
 
               {selectedPeriod.status === 'open' && (
@@ -1044,7 +1085,7 @@ export function AdminPayments() {
                 </button>
                 <button
                   id="btn-confirm-close-period"
-                  disabled={!preCloseCheck.canClose}
+                  disabled={!preCloseCheck.canClose || isCalculatingPayroll}
                   onClick={handleExecuteClose}
                   className="px-4 py-2 min-h-[40px] bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-semibold rounded-lg shadow-xs cursor-pointer"
                 >

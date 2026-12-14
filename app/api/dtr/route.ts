@@ -20,13 +20,71 @@ export async function GET(request: Request) {
     // 2. Fetch DTR entries:
     // Administrators can view all DTR entries across the entire organization.
     // Employees can ONLY view their own personal DTR records.
-    let query = supabaseServer.from('dtr_entries').select('*').order('created_at', { ascending: false });
+    //
+    // Optional period scope (admin only), used by payroll calculation:
+    //   ?pay_period_id=<id>&start=YYYY-MM-DD&end=YYYY-MM-DD
+    // Matches entries tagged with the period OR whose work_date falls inside the window, and pages
+    // through all rows so results are not truncated by PostgREST's default 1000-row response cap.
+    const url = new URL(request.url);
+    const scopePeriodId = (url.searchParams.get('pay_period_id') || '').trim();
+    const scopeStart = (url.searchParams.get('start') || '').trim();
+    const scopeEnd = (url.searchParams.get('end') || '').trim();
+    const isPeriodScoped = Boolean(scopeStart || scopeEnd || scopePeriodId);
 
-    if (!auth.isAdmin) {
-      query = query.eq('user_id', auth.user.id);
+    let data: any[] | null = null;
+    let error: { message: string } | null = null;
+
+    if (isPeriodScoped) {
+      if (!auth.isAdmin) {
+        return createEncryptedResponse(
+          { error: 'Forbidden: Administrator permission required for period-scoped DTR queries.' },
+          403
+        );
+      }
+      const isDate = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v);
+      const isSafeId = (v: string) => /^[A-Za-z0-9_-]{1,128}$/.test(v);
+      if (!isDate(scopeStart) || !isDate(scopeEnd)) {
+        return createEncryptedResponse(
+          { error: 'Invalid period scope: start and end must be YYYY-MM-DD.' },
+          400
+        );
+      }
+
+      // An unexpected period id format is dropped from the filter (not an error): the date window
+      // alone still captures the period's logs.
+      const windowFilter = `and(work_date.gte.${scopeStart},work_date.lte.${scopeEnd})`;
+      const orFilter =
+        scopePeriodId && isSafeId(scopePeriodId) ? `pay_period_id.eq.${scopePeriodId},${windowFilter}` : windowFilter;
+
+      const PAGE_SIZE = 1000;
+      const collected: any[] = [];
+      for (let from = 0; ; from += PAGE_SIZE) {
+        const { data: page, error: pageErr } = await supabaseServer
+          .from('dtr_entries')
+          .select('*')
+          .or(orFilter)
+          .order('work_date', { ascending: true })
+          .order('id', { ascending: true })
+          .range(from, from + PAGE_SIZE - 1);
+        if (pageErr) {
+          error = pageErr;
+          break;
+        }
+        collected.push(...(page || []));
+        if (!page || page.length < PAGE_SIZE) break;
+      }
+      data = collected;
+    } else {
+      let query = supabaseServer.from('dtr_entries').select('*').order('created_at', { ascending: false });
+
+      if (!auth.isAdmin) {
+        query = query.eq('user_id', auth.user.id);
+      }
+
+      const result = await query;
+      data = result.data;
+      error = result.error;
     }
-
-    const { data, error } = await query;
 
     if (error) {
       console.warn('Could not query dtr_entries:', error.message);
